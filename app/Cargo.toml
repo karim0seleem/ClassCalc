@@ -1,0 +1,10 @@
+[package]
+name = "classcalc"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+classcalc-core = { path = "../core" }
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts"] }
+png = "0.18"
