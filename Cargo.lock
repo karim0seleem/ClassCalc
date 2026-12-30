@@ -188,7 +188,7 @@ dependencies = [
 
 [[package]]
 name = "classcalc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "classcalc-core",
  "eframe",
@@ -197,7 +197,7 @@ dependencies = [
 
 [[package]]
 name = "classcalc-core"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "color"

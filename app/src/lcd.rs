@@ -600,7 +600,7 @@ impl Lcd {
                     self.put(&p, (i % 2) as i32 * 96 + 1, T + 8 + 12 * (i / 2) as i32);
                 }
             }
-            Frame::Ask { expr, name, input } => {
+            Frame::Ask { expr, name, input, typing } => {
                 let mut e = lay(&expr, f);
                 if e.h() > 46 {
                     e = lay(&expr, Small);
@@ -618,7 +618,10 @@ impl Lcd {
                 }
                 self.put(&text(&format!("{name} ="), Large), 1, B - if tall { p.down } else { 0 });
                 self.formula(&p, 34, B - p.down, W - 34);
-                self.invert(0, top, W, H - top);
+                // the bar is dark until something is typed
+                if !typing {
+                    self.invert(0, top, W, H - top);
+                }
             }
             Frame::Fill { title, rows } => {
                 let rows: Vec<(&str, Pic, bool, Hit)> = rows.iter().enumerate().map(|(i, r)| (r.0.as_str(), lay(&r.1, Large), r.2, Hit::Cell(i, 0))).collect();
@@ -966,7 +969,7 @@ mod tests {
                 }
             }
         }
-        for s in ["No Solution", "No Real Roots", "Infinite Solution", "All Real Numbers", "Math ERROR", "Stack ERROR", "Time Out", "Range ERROR", "Memory ERROR", "Circular ERROR", "Can't Solve", "Argument ERROR"] {
+        for s in ["No Solution", "No Real Roots", "Infinite Solution", "All Real Numbers", "Math ERROR", "Stack ERROR", "Time Out", "Range ERROR", "Memory ERROR", "Circular ERROR", "Cannot Solve", "Argument ERROR"] {
             for arabic in [true, false] {
                 let mut c = Calc::default();
                 c.set.arabic = arabic;

@@ -292,6 +292,35 @@ fn calc_and_solve_ask_in_order() {
         assert!(screen(&c).contains(want), "{seq}: {}", screen(&c));
     }
 }
+/// SOLVE from one end to the other, as on the real calculator
+#[test]
+fn solve_as_the_original_does() {
+    let eq = "5 xkey square A:calc 25 S:calc";
+    for (seq, want) in [
+        ("555 eq eq", "5x^2=25 | x= 2.236067977 | L-R= 0"),
+        // = and SOLVE ask once more, for the other root
+        ("555 eq eq eq", "x?"), ("555 eq eq S:calc neg 555 eq eq", "5x^2=25 | x= -2.236067977 | L-R= 0"),
+        // the arrows go back to the equation, which can be changed
+        ("555 eq eq left del del 80", "5x^2=80"), ("555 eq eq right 9", "95x^2=25"), ("555 eq eq left del del 80 S:calc 1 eq eq", "5x^2=80 | x= 4 | L-R= 0"),
+        // AC clears the value, then leaves; an arrow brings the equation back
+        ("7 ac", "x?"), ("7 ac ac", ""), ("555 eq eq ac", ""), ("555 eq eq ac left 9", "5x^2=259"),
+        // these do nothing, and the others start a new line
+        ("555 eq eq del", "5x^2=25 | x= 2.236067977 | L-R= 0"), ("555 eq eq up", "5x^2=25 | x= 2.236067977 | L-R= 0"), ("555 eq eq plus", "Ans+"), ("555 eq eq 7", "7"),
+        // a wrong value can be put right
+        ("1 divide 0 eq", "Math ERROR"), ("1 divide 0 eq left del 1 eq eq", "5x^2=25 | x= 2.236067977 | L-R= 0"), ("1 divide 0 eq ac", "x?")] {
+        let mut c = new();
+        keys(&mut c, &format!("{eq} {seq}"));
+        assert_eq!(screen(&c).replace('│', ""), want, "{seq}");
+    }
+    for (seq, want) in [("xkey square minus 2 xkey plus 1 A:calc 0 S:calc 5 eq eq", "x= 1 | L-R= 0"), ("1 divide 3 xkey A:calc 2 S:calc 1 eq eq", "x= 0.1666666667 | L-R= 0"),
+        ("xkey plus A:neg A:calc 3 S:calc down 2 eq eq", "A= 3 | L-R= 0"), ("xkey plus A:neg A:calc 3 S:calc down 2 eq eq eq", "A?"), ("1 divide xkey A:calc 0 S:calc 1 eq eq", "Continue:[=] | x= 1.099511×10^12"),
+        ("xkey square plus 1 S:calc 1 eq eq", "Cannot Solve"), ("2 plus A:calc xkey S:calc 1 eq eq", "Syntax ERROR"), ("3 S:calc", "Variable ERROR"),
+        ("5 xkey calc 7 eq eq", "35"), ("5 xkey calc 7 eq eq eq", "x?"), ("1 plus 2 eq ac left 9", "1+29"), ("1 plus 2 ac left", "")] {
+        let mut c = new();
+        keys(&mut c, seq);
+        assert!(screen(&c).contains(want), "{seq}: {}", screen(&c));
+    }
+}
 #[test]
 fn long_reference_chain_is_fast() {
     let mut c = new();

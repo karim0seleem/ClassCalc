@@ -31,7 +31,7 @@ const ARABIC: &[(&str, &str)] = &[
     ("Degree", "درجة"), ("Radian", "راديان"), ("Gradian", "غراديان"), ("On", "تشغيل"), ("Off", "إيقاف"), ("Dot", "نقطة"), ("Comma", "فاصلة"),
     ("Reset OK?", "إعادة الضبط؟"), ("Reset!", "تمت إعادة الضبط"), ("Press [AC] key", "اضغط [AC]"), ("Setup Data", "إعدادات/بيانات"), ("Memory", "الذاكرة"), ("Initialize All", "كل شيء"), ("Yes", "نعم"),
     ("Math ERROR", "خطأ رياضي"), ("Syntax ERROR", "خطأ صياغة"), ("Argument ERROR", "خطأ في الفرضية"), ("Dimension ERROR", "خطأ في الأبعاد"), ("Variable ERROR", "خطأ في المتغير"), ("Range ERROR", "خطأ في المدى"),
-    ("Can't Solve", "الحل غير ممكن"), ("Stack ERROR", "خطأ تراكمي"), ("Time Out", "عملية غير منتهية"), ("Circular ERROR", "خطأ في الخانة"), ("Memory ERROR", "خطأ في الذاكرة"), ("Cancel", "إلغاء"), ("Goto", "انتقال"),
+    ("Cannot Solve", "الحل غير ممكن"), ("Stack ERROR", "خطأ تراكمي"), ("Time Out", "عملية غير منتهية"), ("Circular ERROR", "خطأ في الخانة"), ("Memory ERROR", "خطأ في الذاكرة"), ("Cancel", "إلغاء"), ("Goto", "انتقال"),
     ("No Solution", "لا يوجد حل"), ("Infinite Solution", "عدد لا نهائي من الحلول"), ("All Real Numbers", "كل الأعداد الحقيقية"), ("Min of", "صغرى"), ("Max of", "عظمى"),
     ("Hyperbolic Func", "دوال زائدية"), ("Define Matrix", "تحديد مصفوفة"), ("Edit Matrix", "تعديل مصفوفة"), ("Determinant", "محدد"), ("Transposition", "منقول"), ("Identity", "مصفوفة الوحدة"),
     ("Define Vector", "تحديد متجه"), ("Edit Vector", "تعديل متجه"), ("Dot Product", "ضرب قياسي"), ("Angle", "زاوية"), ("Unit Vector", "متجه الوحدة"), ("Number of Rows?", "عدد الصفوف؟"), ("Number of Columns?", "عدد الأعمدة؟"), ("Matrix Calc", "حساب المصفوفات"), ("Vector Calc", "حساب المتجهات"), ("Statistics Calc", "حساب إحصائي"), ("Dimension?", "الأبعاد؟"),
@@ -124,6 +124,8 @@ pub enum Screen {
     /// lines of the title stand above the items; a line starting with ">" is the last one
     Menu { title: String, items: Vec<Item>, cols: usize, rows: usize, page: usize },
     Lines { lines: Vec<Rich>, at: usize },
+    /// what SOLVE found; `done` is false when the search can go on
+    Solved { target: String, diff: f64, done: bool },
     /// two columns with the values of the letters
     Memory,
     Answers { list: Vec<Answer>, at: usize, decimal: bool, /// moves a wide answer
@@ -157,7 +159,7 @@ pub enum Frame {
     Answer { head: Vec<Rich>, value: Rich, list: Vec<(String, Rich)>, decimal: bool, shift: usize },
     Values { title: String, rows: Vec<(String, String)>, page: usize, pages: usize },
     Memory(Vec<(&'static str, Rich)>),
-    Ask { expr: Rich, name: String, input: Rich },
+    Ask { expr: Rich, name: String, input: Rich, typing: bool },
     Grid { look: Look, title: String, heads: Vec<String>, rows: Vec<GridRow>, bottom: Rich },
     /// name, value, chosen
     Fill { title: String, rows: Vec<(String, Rich, bool)> },
@@ -198,6 +200,10 @@ pub struct Calc {
     pub(crate) pre_ans: Val,
     /// The variable in front when CALC or SOLVE went on
     asked: String,
+    /// the line calculated last: an arrow on an empty line brings it back
+    last: Vec<Node>,
+    /// the result is from CALC, so = asks for the values again
+    again: bool,
     pub(crate) base_ans: i64,
     pub vars: HashMap<String, Val>,
     pub mats: BTreeMap<String, Vec<Vec<Num>>>,
@@ -216,7 +222,7 @@ impl Default for Calc {
     fn default() -> Self {
         let zero = || Val::R(Num::int(0));
         Calc { set: Settings::default(), app: Calculate, shift: false, alpha: false, sto: false, off: false, ed: Editor::default(), result: None, error: None, view: View::default(), stack: vec![],
-            base: Base::Dec, note: String::new(), history: vec![], hist: None, multi: 0, part: 0, ans: zero(), pre_ans: zero(), asked: String::new(), base_ans: 0, vars: HashMap::new(), mats: BTreeMap::new(), vcts: BTreeMap::new(),
+            base: Base::Dec, note: String::new(), history: vec![], hist: None, multi: 0, part: 0, ans: zero(), pre_ans: zero(), asked: String::new(), last: vec![], again: false, base_ans: 0, vars: HashMap::new(), mats: BTreeMap::new(), vcts: BTreeMap::new(),
             stats: None, stat_kind: 0, stat_rows: vec![], cells: HashMap::new(), clip: None, fx: vec![], gx: vec![], range: [Num::int(1), Num::int(5), Num::int(1)] }
     }
 }
@@ -257,7 +263,7 @@ pub fn error_name(e: &Err) -> &'static str {
         Err::Memory => "Memory ERROR",
         Err::Circular => "Circular ERROR",
         Err::Stack => "Stack ERROR",
-        Err::CantSolve => "Can't Solve",
+        Err::CantSolve => "Cannot Solve",
     }
 }
 const OPERATORS: [&str; 12] = ["+", "−", "×", "÷", "²", "³", "⁻¹", "!", "pow", "%", "nPr", "nCr"];
@@ -361,6 +367,7 @@ impl Calc {
         self.result = None;
         self.view = View::default();
         self.multi = 0;
+        self.again = false;
     }
     /// Start a clean line
     pub(crate) fn clear_line(&mut self) {
@@ -373,6 +380,7 @@ impl Calc {
         if self.ed.is_empty() {
             return;
         }
+        self.last = self.ed.root.clone();
         match self.run() {
             Ok(out) => {
                 self.view = View::default();
@@ -446,6 +454,7 @@ impl Calc {
         if names.is_empty() {
             return then(self);
         }
+        self.last = self.ed.root.clone();
         self.stack.push(Screen::Ask { names, at: 0, ed: Editor::default(), then });
     }
     fn calc_key(&mut self) {
@@ -464,6 +473,7 @@ impl Calc {
                 }
                 c.remember_answer(&v);
                 c.result = Some(Outcome { shown: Shown::Value(v), pair: None, remainder: None });
+                c.again = true;
                 c.show_list();
             }
             Err(e) => c.fail(e),
@@ -479,32 +489,69 @@ impl Calc {
             return self.fail(Err::Variable);
         }
         self.clear_result();
-        self.ask_all(names, act(move |c| {
-            // the unknown is the variable that was in front when = was pressed
-            let target = c.asked.clone();
-            // the solver varies x, so swap the unknown with x
-            let body = swap(&body, &target);
-            let sides: Vec<&[Node]> = body.split(|n| n.is("=")).collect();
-            if sides.len() > 2 {
-                return c.fail(Err::Syntax);
+        // the unknown is the variable that is in front when = is pressed
+        self.ask_all(names, act(|c| c.search(c.asked.clone(), None)));
+    }
+    /// Look for the unknown, from its value or from where the last search stopped
+    fn search(&mut self, target: String, from: Option<f64>) {
+        // the solver varies x, so swap the unknown with x
+        let body = swap(&self.ed.root, &target);
+        let sides: Vec<&[Node]> = body.split(|n| n.is("=")).collect();
+        if sides.len() > 2 {
+            return self.fail(Err::Syntax);
+        }
+        let guess = self.var(&target);
+        let mut env = self.env();
+        env.vars.insert(target.clone(), self.var("x"));
+        env.vars.insert("x".into(), guess.clone());
+        let found = guess.real().and_then(|g| solve(sides[0], sides.get(1).copied(), &mut env, from.unwrap_or(g.v)));
+        drop(env);
+        match found.and_then(|(x, diff, done)| Ok((Num::from_f(x)?, diff, done))) {
+            Ok((n, diff, done)) => {
+                self.vars.insert(target.clone(), Val::R(n.clone()));
+                self.remember_answer(&Val::R(n));
+                self.stack.push(Screen::Solved { target, diff, done });
             }
-            let guess = c.var(&target);
-            let mut env = c.env();
-            env.vars.insert(target.clone(), c.var("x"));
-            env.vars.insert("x".into(), guess.clone());
-            let found = guess.real().and_then(|g| solve(sides[0], sides.get(1).copied(), &mut env, g.v));
-            drop(env);
-            match found.and_then(|(x, diff)| Ok((Num::from_f(x)?, diff))) {
-                Ok((x, diff)) => {
-                    let lines = vec![expression(&c.ed.root, None, c.line_form()), Rich::Row(vec![text(format!("{}= ", italic(&target))), real(&x, &c.set, View { decimal: true, ..View::default() })]),
-                        Rich::Row(vec![text("L−R= "), c.show_f(if diff.abs() < 1e-10 { 0.0 } else { diff })])];
-                    c.vars.insert(target.clone(), Val::R(x.clone()));
-                    c.ans = Val::R(x);
-                    c.lines(lines);
+            Err(e) => self.fail(e),
+        }
+    }
+    fn solved_lines(&self, target: &str, diff: f64, done: bool) -> Vec<Rich> {
+        let num = |v: &Val| match v { Val::R(n) => real(n, &self.set, View { decimal: true, ..View::default() }), v => self.show(v) };
+        // beside a power of ten there is room for seven digits
+        let short = |r: Rich| { let s = r.plain(); match s.split_once('⏨') { Some((_, e)) => text(cut(&s, 10 + e.trim_start_matches('⁻').chars().count())), None => r } };
+        vec![if done { expression(&self.ed.root, None, self.line_form()) } else { text("Continue:[=]") },
+            Rich::Row(vec![text(format!("{}= ", italic(target))), short(num(&self.var(target)))]), Rich::Row(vec![text("L−R= "), short(self.show_f(diff))])]
+    }
+    /// Keys while the answer of SOLVE is shown
+    fn solved_key(&mut self, a: &str) {
+        let Some(Screen::Solved { target, done, .. }) = self.stack.last() else { return };
+        let (target, done) = (target.clone(), *done);
+        match a {
+            "eq" if !done => {
+                self.stack.pop();
+                let from = self.var(&target).real().map_or(0.0, |n| n.v);
+                self.search(target, Some(from));
+            }
+            // once more, with the same unknown in front
+            "eq" | "solve" | "calc" => {
+                self.stack.pop();
+                if a == "calc" { self.calc_key() } else { self.solve_key() }
+                if let Some(Screen::Ask { names, at, .. }) = self.stack.last_mut() {
+                    *at = names.iter().position(|n| *n == target).unwrap_or(0);
                 }
-                Err(e) => c.fail(e),
             }
-        }));
+            // the arrows go back to the equation: the left one to its end, the right one to its start
+            "left" | "right" => { self.stack.pop(); self.ed.go(a == "left"); }
+            "ac" => { self.stack.pop(); self.clear_line(); }
+            "up" | "down" | "del" | "ins" | "undo" | "°" => {}
+            _ if keys::is_command(a) => {}
+            _ => {
+                // from here on it is as after any result
+                self.stack.pop();
+                self.result = self.shown_outcome();
+                self.line_key(a);
+            }
+        }
     }
 
     /* ---------- keys ---------- */
@@ -627,6 +674,7 @@ impl Calc {
                 self.ed = ed;
                 return;
             }
+            "eq" if self.again && self.result.is_some() => return self.calc_key(),
             "eq" => return self.execute(),
             "approx" => {
                 self.execute();
@@ -700,6 +748,11 @@ impl Calc {
             if a == "up" && !self.history.is_empty() {
                 return self.recall(self.history.len() - 1);
             }
+            if (a == "left" || a == "right") && !self.last.is_empty() {
+                self.ed = Editor::with(&self.last);
+                self.ed.go(a == "left");
+                return;
+            }
             if OPERATORS[..4].contains(&a) && a != "−" {
                 self.ed.insert("Ans");
             }
@@ -712,6 +765,7 @@ impl Calc {
         self.ed = Editor::with(&n);
         self.view = View::default();
         self.result = Some(out);
+        self.again = false;
         self.view.dms = sexagesimal(&self.ed.root);
         self.hist = Some(i);
         (self.multi, self.part) = (0, 0);
@@ -724,7 +778,6 @@ impl Calc {
     fn screen_key(&mut self, a: &str) {
         const DIGITS: &str = "123456789";
         let hex = |a: &str| DIGITS.find(a).or(match a { "neg" => Some(9), "°" => Some(10), "⁻¹" => Some(11), "sin(" => Some(12), "cos(" => Some(13), "tan(" => Some(14), "mplus" => Some(15), "x" | ")" => Some(16), _ => None });
-        let line = self.line_form();
         match self.stack.last_mut().unwrap() {
             Screen::Menu { title, items, cols, rows, page } => {
                 let at = menu_places(title, items, *cols, *rows);
@@ -744,6 +797,7 @@ impl Calc {
                 "ac" | "eq" | "del" => { self.stack.pop(); }
                 _ => {}
             },
+            Screen::Solved { .. } => self.solved_key(a),
             Screen::Answers { shift, .. } if a == "right" => *shift = (*shift + 1).min(40),
             Screen::Answers { shift, .. } if a == "left" => *shift = shift.saturating_sub(1),
             Screen::Answers { list, at, decimal, shift } => { *shift = 0; match a {
@@ -762,7 +816,12 @@ impl Calc {
                 _ => {}
             },
             Screen::Done { .. } => if a == "ac" { self.stack.pop(); },
-            Screen::Fault(_) => if matches!(a, "ac" | "eq" | "del" | "left" | "right") { self.stack.pop(); },
+            Screen::Fault(_) => if matches!(a, "ac" | "eq" | "del" | "left" | "right") {
+                self.stack.pop();
+                if let (Some(Screen::Ask { ed, .. }), "ac") = (self.stack.last_mut(), a) {
+                    *ed = Editor::default();
+                }
+            },
             Screen::Memory => if matches!(a, "ac" | "eq" | "del") { self.stack.pop(); },
             Screen::Confirm { then, .. } => match a {
                 "eq" => { let then = then.clone(); self.stack.pop(); then(self) }
@@ -778,19 +837,25 @@ impl Calc {
                         self.stack.pop();
                         return then(self);
                     }
-                    let (name, typed) = (names[*at].clone(), std::mem::take(ed).root);
-                    *at += !last as usize;
-                    if !typed.is_empty() {
-                        match self.eval(&typed) {
-                            Ok(v) => { self.vars.insert(name, v); }
-                            Err(e) => { self.stack.pop(); self.fail(e) }
+                    let (name, typed) = (names[*at].clone(), ed.root.clone());
+                    match self.eval(&typed) {
+                        Ok(v) => {
+                            self.vars.insert(name, v);
+                            if let Some(Screen::Ask { at, ed, .. }) = self.stack.last_mut() {
+                                *ed = Editor::default();
+                                *at += !last as usize;
+                            }
                         }
+                        // what was typed stays, to be put right
+                        Err(e) => self.soft_fail(e),
                     }
                 }
                 "up" if ed.is_empty() => *at = at.saturating_sub(1),
                 "down" if ed.is_empty() => *at = (*at + 1).min(names.len() - 1),
-                "ac" => { self.stack.pop(); }
-                _ => { type_into(ed, a, line); }
+                "ac" if !ed.is_empty() => *ed = Editor::default(),
+                "ac" => { self.stack.pop(); self.clear_line(); }
+                "=" | ":" => {}
+                _ => { type_into(ed, a, true); }
             },
             Screen::Main { sel } => {
                 let flip = self.set.arabic; // the Arabic menu runs right to left
@@ -936,12 +1001,13 @@ impl Calc {
                 let n = per_page(lines.len());
                 Frame::Lines { lines: lines[*at..].iter().take(n).cloned().collect(), up: *at > 0, down: at + n < lines.len() }
             }
+            Some(Screen::Solved { target, diff, done }) => Frame::Lines { lines: self.solved_lines(target, *diff, *done), up: false, down: false },
             Some(Screen::Fault(e)) => self.fault_frame(e),
             Some(Screen::Memory) => Frame::Memory(VARS.iter().map(|n| (italic(n), match self.var(n) { v => self.listed(&v, true) })).collect()),
             Some(Screen::Confirm { what, .. }) => Frame::Notice { message: self.t("Reset OK?"), sub: self.t(what), keys: vec![("[=]", self.t("Yes")), ("[AC]", self.t("Cancel"))], foot: String::new() },
             Some(Screen::Done { what }) => Frame::Notice { message: self.t("Reset!"), sub: self.t(what), keys: vec![], foot: self.t("Press [AC] key") },
             Some(Screen::Ask { names, at, ed, .. }) => Frame::Ask { expr: expression(&self.ed.root, None, line), name: italic(&names[*at]).to_string(),
-                input: if ed.is_empty() { self.listed(&self.var(&names[*at]), false) } else { expression(&ed.root, Some(ed), line) } },
+                input: if ed.is_empty() { self.listed(&self.var(&names[*at]), false) } else { expression(&ed.root, Some(ed), true) }, typing: !ed.is_empty() },
             Some(Screen::Function { second, ed }) => Frame::Calc { expr: Rich::Row(vec![text(if *second { "g(x)=" } else { "f(x)=" }), expression(&ed.root, Some(ed), line)]), result: None, tag: "", line: false, hint: vec![] },
             Some(Screen::Fill { formula, eds, at, old }) => Frame::Fill { title: self.t(if *formula { "Fill Formula" } else { "Fill Value" }),
                 rows: eds.iter().enumerate().map(|(i, e)| (self.t([if *formula { "Formula" } else { "Value" }, "Range"][i]), expression(&e.root, Some(e).filter(|_| i == *at && old.is_some()), true), i == *at && old.is_none())).collect() },

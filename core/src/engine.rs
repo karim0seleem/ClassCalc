@@ -315,29 +315,69 @@ pub fn derivative(f: &mut dyn FnMut(f64) -> Res<f64>, x: f64) -> Res<f64> {
     }
     Ok(format!("{best:.9e}").parse().unwrap_or(best))
 }
-/// Root of left - right near the guess: Newton first, then a bracket search. Returns (x, left - right).
-pub fn solve(left: &[Node], right: Option<&[Node]>, env: &mut Env, guess: f64) -> Res<(f64, f64)> {
+/// Root of left - right near the guess, what is left of left - right there, and whether the search has ended.
+/// What comes only from the last digit of the numbers counts as nothing.
+pub fn solve(left: &[Node], right: Option<&[Node]>, env: &mut Env, guess: f64) -> Res<(f64, f64, bool)> {
+    for side in [Some(left), right].into_iter().flatten() {
+        if let Err(e @ (Err::Syntax | Err::Variable | Err::Argument)) = at_x(side, env, guess) {
+            return Err(e);
+        }
+    }
+    let (x, d, done) = root(left, right, env, guess)?;
+    let l = at_x(left, env, x).unwrap_or(0.0).abs();
+    let r = right.map_or(0.0, |r| at_x(r, env, x).unwrap_or(0.0)).abs();
+    let h = 1e-6 * x.abs().max(1e-6);
+    let mut f = |x: f64| Some(at_x(left, env, x).ok()? - right.map_or(Some(0.0), |r| at_x(r, env, x).ok())?);
+    let slope = f(x + h).zip(f(x - h)).map_or(0.0, |(a, b)| ((a - b) / (2.0 * h)).abs());
+    Ok((x, if done && d.abs() <= 1e-13 * (l.max(r) + slope * x.abs()) { 0.0 } else { d }, done))
+}
+/// The shortest number next to x that solves the equation as well as x does
+fn neat(f: &mut dyn FnMut(f64) -> f64, x: f64) -> (f64, f64) {
+    let y = f(x);
+    for digits in 0..13 {
+        let r: f64 = format!("{x:.digits$e}").parse().unwrap_or(x);
+        if (r - x).abs() <= 1e-6 * x.abs() {
+            let d = f(r);
+            if d.abs() <= y.abs() {
+                return (r, d);
+            }
+        }
+    }
+    (x, y)
+}
+/// Newton first, then a bracket search
+fn root(left: &[Node], right: Option<&[Node]>, env: &mut Env, guess: f64) -> Res<(f64, f64, bool)> {
     let mut f = |x: f64| -> f64 {
         let l = at_x(left, env, x);
         let r = right.map_or(Ok(0.0), |r| at_x(r, env, x));
         if let (Ok(l), Ok(r)) = (l, r) { l - r } else { f64::NAN }
     };
     let mut x = guess;
-    for _ in 0..80 {
+    let first = f(guess).abs();
+    let mut near = None;
+    for i in 0..=40 {
         let y = f(x);
         if y == 0.0 {
-            return Ok((x, 0.0));
+            let (x, d) = neat(&mut f, x);
+            return Ok((x, d, true));
         }
-        let h = 1e-7 * x.abs().max(1.0);
+        if i == 40 {
+            // closer all the time, but still not there
+            if y.abs() < 1e-6 * first {
+                near = Some((x, y));
+            }
+            break;
+        }
+        let h = 1e-7 * if x == 0.0 { 1.0 } else { x.abs() };
         let d = (f(x + h) - f(x - h)) / (2.0 * h);
         if !y.is_finite() || !d.is_finite() || d == 0.0 {
             break;
         }
         let nx = x - y / d;
-        if (nx - x).abs() <= 1e-13 * x.abs().max(1.0) {
-            let fx = f(nx);
-            if fx.abs() <= 1e-9 * nx.abs().max(1.0) {
-                return Ok((tidy(nx), fx));
+        if (nx - x).abs() <= 1e-13 * x.abs() {
+            let (x, d) = neat(&mut f, nx);
+            if d.abs() <= 1e-9 * x.abs().max(1.0) {
+                return Ok((x, d, true));
             }
             break;
         }
@@ -364,12 +404,13 @@ pub fn solve(left: &[Node], right: Option<&[Node]>, env: &mut Env, guess: f64) -
             let r = (lo + hi) / 2.0;
             let fr = f(r);
             if fr.abs() < 1e-6 {
-                return Ok((tidy(r), fr));
+                let (x, d) = neat(&mut f, r);
+                return Ok((x, d, true));
             }
         }
         step *= 1.3;
     }
-    Err(Err::CantSolve)
+    near.map(|(x, y)| (x, y, false)).ok_or(Err::CantSolve)
 }
 
 /* ---------- parser ---------- */
